@@ -33,17 +33,17 @@ paths:
       description: |
         Возвращает справочник продуктов, доступных для открытия: ставка,
         валюта, основа начисления процентов, минимальная сумма пополнения
-        и минимальный неснижаемый остаток. Используется веб-приложением
-        для экрана выбора продукта перед открытием счёта.
+        и минимальный неснижаемый остаток. 
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/LimitProducts'
       responses:
         '200':
-          description: Список продуктов
+          description: Страница списка продуктов
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Product'
+                $ref: '#/components/schemas/ProductList'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -89,15 +89,16 @@ paths:
         если АБС отвечает, что счёт не создавался — удаляет запись как
         несостоявшуюся попытку; если АБС недоступна — счёт остаётся в OPENING
         и отображается со статусом «Открывается».
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/LimitAccounts'
       responses:
         '200':
-          description: Список счетов клиента (возможно, пустой)
+          description: Страница списка счетов клиента (возможно, пустая)
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/SavingsAccount'
+                $ref: '#/components/schemas/SavingsAccountList'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -114,6 +115,10 @@ paths:
         АБС; при успешном ответе счёт переводится в статус ACTIVE, публикуется
         событие ACCOUNT_OPENED. Требует идемпотентности: повторный запрос
         с тем же X-Idempotency-Key не создаёт второй счёт.
+        Валидация параметров запроса выполняется до обращения к
+        справочнику продуктов: при некорректном запросе возвращается
+        400 без чтения БД. Если продукт не найден или отключён
+        из продажи (is_active = false), возвращается 404.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -143,6 +148,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          description: |
+            Продукт не найден или недоступен для открытия
+            (отсутствует в справочнике products либо is_active = false).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '503':
           description: |
             АБС недоступна (таймаут или ошибка соединения). Счёт остаётся
@@ -155,7 +168,7 @@ paths:
 
   /savings-accounts/{accountId}:
     get:
-      summary: Данные накопительного счёта
+      summary: Получение данных накопительного счёта
       parameters:
         - $ref: '#/components/parameters/AccountId'
       responses:
@@ -236,28 +249,15 @@ paths:
           required: false
           description: |
             Фильтр по типу операции. Если не указан — возвращаются операции
-            всех типов. Смена значения фильтра сбрасывает курсор пагинации:
+            всех типов. Смена значения фильтра сбрасывает пагинацию:
             повторный запрос начинается с первой страницы.
           schema:
             $ref: '#/components/schemas/OperationType'
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 100
-            default: 20
-        - name: cursor
-          in: query
-          required: false
-          description: Курсор постраничной выборки (идентификатор последней операции предыдущей страницы)
-          schema:
-            type: integer
-            format: int64
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/LimitOperations'
       responses:
         '200':
-          description: Список операций
+          description: Страница списка операций
           content:
             application/json:
               schema:
@@ -321,6 +321,9 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+      description: |
+        Bearer-токен (JWT), полученный после аутентификации клиента.
+        Передаётся в заголовке Authorization: Bearer <token>.
 
   parameters:
     IdempotencyKey:
@@ -328,10 +331,9 @@ components:
       in: header
       required: true
       description: |
-        Ключ идемпотентности. Генерируется клиентом (UUID v4), сохраняется
+        Ключ идемпотентности. Генерируется клиентом, сохраняется
         до получения итогового ответа и повторно отправляется при повторе
-        запроса. Ключи с истёкшим сроком (рекомендуется 24 часа) могут
-        обрабатываться как новые запросы.
+        запроса. 
       schema:
         type: string
         format: uuid
@@ -344,18 +346,60 @@ components:
       schema:
         type: integer
         format: int64
+    Page:
+      name: page
+      in: query
+      required: false
+      description: Номер страницы, начиная с 1. По умолчанию — 1.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    LimitProducts:
+      name: limit
+      in: query
+      required: false
+      description: |
+        Количество продуктов на странице. При попытке запроса значения, 
+        отличающегося от перечня enum -в ответе возвращать значение default
+      schema:
+        type: integer
+        enum: [2, 4]
+        default: 4
+    LimitAccounts:
+      name: limit
+      in: query
+      required: false
+      description: |
+        Количество счетов на странице. При попытке запроса значения, 
+        отличающегося от перечня enum -в ответе возвращать значение default
+      schema:
+        type: integer
+        enum: [2, 4]
+        default: 4
+    LimitOperations:
+      name: limit
+      in: query
+      required: false
+      description: |
+        Количество операций на странице. При попытке запроса значения, 
+        отличающегося от перечня enum -в ответе возвращать значение default
+      schema:
+        type: integer
+        enum: [5, 10]
+        default: 10
 
   responses:
     BadRequest:
       description: |
-        Некорректный запрос: продукт не найден или отключён из продажи,
-        параметры не прошли валидацию.
+        Некорректный запрос: параметры не прошли валидацию
+        (формат, обязательные поля, типы значений).
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: Нет действующей сессии или токена
+      description: Токен невалиден или протух
       content:
         application/json:
           schema:
@@ -367,7 +411,9 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     NotFound:
-      description: Ресурс не найден
+      description: |
+        Ресурс не найден: для операций со счетами — счёт не существует
+        или недоступен текущему клиенту.
       content:
         application/json:
           schema:
@@ -382,6 +428,7 @@ components:
   schemas:
     Product:
       type: object
+      description: Продукт накопительного счёта из справочника products.
       properties:
         id:
           type: integer
@@ -429,6 +476,34 @@ components:
           format: decimal
           description: Минимальная сумма пополнения
           example: 100.00
+        rateEffectiveFrom:
+          type: string
+          format: date
+          description: Дата, с которой действует текущая ставка продукта.
+          example: 2026-12-01
+
+    ProductList:
+      type: object
+      description: Страница списка продуктов.
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          description: Продукты текущей страницы.
+          items:
+            $ref: '#/components/schemas/Product'
+        page:
+          type: integer
+          description: Текущая страница (равна параметру запроса page).
+        limit:
+          type: integer
+          description: Размер страницы (равен параметру запроса limit).
+        total:
+          type: integer
+          description: Общее количество продуктов в справочнике, доступных для открытия.
+        totalPages:
+          type: integer
+          description: Общее количество страниц с учётом limit.
 
     AccountStatus:
       type: string
@@ -439,6 +514,7 @@ components:
 
     OpenSavingsAccountRequest:
       type: object
+      description: Тело запроса на открытие накопительного счёта.
       required: [productId]
       properties:
         productId:
@@ -448,6 +524,7 @@ components:
 
     SavingsAccount:
       type: object
+      description: Накопительный счёт клиента.
       properties:
         id:
           type: integer
@@ -505,20 +582,48 @@ components:
           format: date-time
           description: Момент создания записи
 
+    SavingsAccountList:
+      type: object
+      description: Страница списка счетов клиента.
+      required: [items, page, limit, total, totalPages]
+      properties:
+        items:
+          type: array
+          description: Счета текущей страницы
+          items:
+            $ref: '#/components/schemas/SavingsAccount'
+        page:
+          type: integer
+          description: Текущая страница (равна параметру запроса page).
+        limit:
+          type: integer
+          description: Размер страницы (равен параметру запроса limit).
+        total:
+          type: integer
+          description: Общее количество счетов клиента.
+        totalPages:
+          type: integer
+          description: Общее количество страниц с учётом limit.
+
     OperationType:
       type: string
       enum: [DEPOSIT, WITHDRAWAL, INTEREST]
       description: |
-        Тип операции. INTEREST — зачисление выплаченных процентов на счёт,
-        создаётся сервисом при ежемесячной выплате; клиентом не отправляется.
+        Тип операции. DEPOSIT — пополнение счёта, WITHDRAWAL — списание
+        со счёта, INTEREST — зачисление выплаченных процентов на счёт;
+        создаётся сервисом при ежемесячной выплате, клиентом не отправляется.
 
     CreateOperationRequest:
       type: object
+      description: Тело запроса на создание операции по счёту.
       required: [type, amount]
       properties:
         type:
           type: string
           enum: [DEPOSIT, WITHDRAWAL]
+          description: |
+            Тип создаваемой операции: DEPOSIT — пополнение,
+            WITHDRAWAL — списание.
         amount:
           type: number
           format: decimal
@@ -534,6 +639,7 @@ components:
 
     Operation:
       type: object
+      description: Операция по накопительному счёту.
       properties:
         id:
           type: integer
@@ -546,14 +652,18 @@ components:
         savingsAccountId:
           type: integer
           format: int64
+          description: Идентификатор счёта, к которому относится операция
         type:
           $ref: '#/components/schemas/OperationType'
         amount:
           type: number
           format: decimal
+          description: |
+            Сумма операции в валюте счёта: для DEPOSIT и INTEREST —
+            зачисленная сумма, для WITHDRAWAL — сумма списания.
         currency:
           type: string
-          description: Валюта операции, ISO 4217
+          description: Валюта операции
           example: RUB
         balanceAfter:
           type: number
@@ -572,19 +682,32 @@ components:
 
     OperationList:
       type: object
+      description: Страница списка операций.
+      required: [items, page, limit, total, totalPages]
       properties:
         items:
           type: array
+          description: |
+            Операции текущей страницы, отсортированные по postedAt DESC —
+            от свежих к более старым.
           items:
             $ref: '#/components/schemas/Operation'
-        nextCursor:
+        page:
           type: integer
-          format: int64
-          nullable: true
-          description: Курсор следующей страницы; null — страниц больше нет
+          description: Текущая страница (равна параметру запроса page).
+        limit:
+          type: integer
+          description: Размер страницы (равен параметру запроса limit).
+        total:
+          type: integer
+          description: Общее количество операций по счёту с учётом фильтра type.
+        totalPages:
+          type: integer
+          description: Общее количество страниц с учётом limit.
 
     Error:
       type: object
+      description: Единый формат тела ошибочных ответов.
       properties:
         code:
           type: string
@@ -594,6 +717,8 @@ components:
           type: string
           description: Описание ошибки для отображения пользователю
           example: Продукт не найден или недоступен для открытия
+
+
 
 
 ```
